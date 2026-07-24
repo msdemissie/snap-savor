@@ -1,0 +1,452 @@
+"use strict";
+
+/* ----------------------------- storage ----------------------------- */
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* quota */ } },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+
+const DEFAULT_PROFILE = { goal: "Eat with more awareness", dietaryPattern: "No preference", allergens: "", healthContext: "" };
+
+const state = {
+  screen: "home",
+  imageDataUrl: null,
+  imageBase64: null,
+  mealNote: "",
+  guess: null,
+  confirmedDish: "",
+  questions: [],
+  answers: {},
+  analysis: null,
+  notice: "",
+  error: null,
+  backendUrl: LS.get("ss_backendUrl", ""),
+  appKey: LS.get("ss_appKey", ""),
+  profile: Object.assign({}, DEFAULT_PROFILE, LS.get("ss_profile", {})),
+  history: LS.get("ss_history", []),
+  learning: LS.get("ss_learning", []),
+};
+
+/* ----------------------------- helpers ----------------------------- */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+const rangeText = (r) => (!r ? "" : r.low === r.high ? `${r.low} ${r.unit}` : `${r.low}–${r.high} ${r.unit}`);
+const isLive = () => !!state.backendUrl;
+
+function priorCases() {
+  if (!state.learning.length) return [];
+  const corrections = state.learning
+    .filter((c) => c.wasCorrected && c.guess && c.confirmed)
+    .slice(0, 6)
+    .map((c) => `When the photo looked like "${c.guess}", the user confirmed it was actually "${c.confirmed}".`);
+  const counts = {};
+  state.learning.forEach((c) => { if (c.confirmed) { const k = c.confirmed.toLowerCase(); counts[k] = (counts[k] || 0) + 1; } });
+  const frequent = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6).map((e) => e[0]);
+  const freqLine = frequent.length ? [`Dishes this user has confirmed before: ${frequent.join(", ")}.`] : [];
+  return corrections.concat(freqLine).slice(0, 8);
+}
+
+/* ----------------------------- images ------------------------------ */
+function loadImage(file) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function scaleToJpeg(img, maxSide, quality) {
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+/* ----------------------------- flow -------------------------------- */
+async function onPhoto(file) {
+  if (!file) return;
+  try {
+    const img = await loadImage(file);
+    const dataUrl = await scaleToJpeg(img, 1600, 0.84);
+    URL.revokeObjectURL(img.src);
+    Object.assign(state, {
+      imageDataUrl: dataUrl, imageBase64: dataUrl.split(",")[1], mealNote: "",
+      guess: null, confirmedDish: "", questions: [], answers: {}, analysis: null, notice: "", error: null,
+    });
+    render();
+    await runAnalysis();
+  } catch (e) {
+    toast("Could not read that photo.");
+  }
+}
+
+async function runAnalysis() {
+  const identifying = !state.confirmedDish;
+  showOverlay(identifying ? "Looking at your plate…" : "Crunching the numbers…");
+  try {
+    const resp = isLive() ? await callBackend() : demoAnalyze();
+    handleResponse(resp);
+  } catch (e) {
+    hideOverlay();
+    toast(e.message || "Analysis failed. Check the server URL and try again.");
+  }
+}
+
+async function callBackend() {
+  const url = state.backendUrl.replace(/\/+$/, "") + "/analyze";
+  const headers = { "Content-Type": "application/json" };
+  if (state.appKey) headers["x-app-key"] = state.appKey;
+  const res = await fetch(url, {
+    method: "POST", headers,
+    body: JSON.stringify({
+      imageBase64: state.imageBase64, mimeType: "image/jpeg", mealNote: state.mealNote,
+      confirmedDish: state.confirmedDish, clarificationAnswers: state.answers,
+      profile: state.profile, priorCases: priorCases(),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+  return {
+    needsClarification: data.status === "needs_clarification",
+    guess: data.guess || null, questions: data.questions || [],
+    analysis: data.analysis || null, notice: data.notice || "",
+  };
+}
+
+async function handleResponse(resp) {
+  if (resp.needsClarification) {
+    const prefill = state.confirmedDish || (resp.guess && resp.guess.dishName) || "";
+    Object.assign(state, {
+      screen: "confirm", guess: resp.guess || state.guess, confirmedDish: prefill,
+      questions: resp.questions || [], notice: resp.notice, error: null,
+    });
+    hideOverlay(); render(); return;
+  }
+  const a = resp.analysis;
+  if (!a) { hideOverlay(); toast("The server returned no analysis."); return; }
+
+  let thumb = state.imageDataUrl;
+  try { if (state.imageDataUrl) { const img = await loadImage(await (await fetch(state.imageDataUrl)).blob()); thumb = await scaleToJpeg(img, 360, 0.6); } } catch {}
+  const entry = { id: Date.now(), createdAt: Date.now(), imageDataUrl: thumb, analysis: a };
+  state.history = [entry].concat(state.history).slice(0, 30);
+
+  const guessed = (state.guess && state.guess.dishName) || "";
+  const confirmed = a.dishName || "";
+  if (confirmed) {
+    const c = { guess: guessed, confirmed, wasCorrected: !!guessed && guessed.toLowerCase() !== confirmed.toLowerCase(), createdAt: Date.now() };
+    state.learning = [c].concat(state.learning).slice(0, 50);
+    LS.set("ss_learning", state.learning);
+  }
+  LS.set("ss_history", state.history);
+  Object.assign(state, { screen: "result", analysis: a, notice: resp.notice, error: null });
+  hideOverlay(); render();
+}
+
+function startNewMeal() {
+  Object.assign(state, { screen: "home", imageDataUrl: null, imageBase64: null, mealNote: "", guess: null, confirmedDish: "", questions: [], answers: {}, analysis: null, notice: "", error: null });
+  render();
+}
+
+/* --------------------------- demo mode ----------------------------- */
+function demoAnalyze() {
+  if (!state.confirmedDish) {
+    const learned = priorCases().map((l) => { const m = /confirmed before: ([^,.]+)/i.exec(l); return m ? m[1].trim() : null; }).find(Boolean);
+    return {
+      needsClarification: true,
+      guess: { dishName: cap(learned || state.mealNote || "Colorful grain bowl"), emoji: "🥗", confidence: learned ? "High" : "Medium", alternatives: ["Poke bowl", "Burrito bowl", "Veggie Buddha bowl"] },
+      questions: [
+        { id: "portion", question: "How big is the portion?", options: ["Small", "Medium", "Large"], allowFreeText: false },
+        { id: "extras", question: "Any oil, butter, dressing, or sauce?", options: ["None", "A little", "A generous amount"], allowFreeText: false },
+      ],
+      analysis: null,
+      notice: "Demo mode shows the confirm-and-estimate experience without inspecting the photo. Add a server URL in Settings for live analysis.",
+    };
+  }
+  const dish = cap(state.confirmedDish || state.mealNote || "Mixed meal");
+  const portion = (state.answers.portion || "").toLowerCase();
+  const extras = (state.answers.extras || "").toLowerCase();
+  const adj = (portion.includes("large") ? 170 : portion.includes("small") ? -100 : 0) + (extras.includes("generous") ? 160 : extras.includes("little") ? 70 : 0);
+  const r = (l, h, u) => ({ low: l, high: h, unit: u });
+  const analysis = {
+    dishName: dish, emoji: "🥗",
+    summary: "A demonstration estimate based on the dish you confirmed and your answers, not visual recognition of the photo.",
+    calories: r(430 + adj, 610 + adj, "kcal"),
+    macros: { protein: r(18, 27, "g"), carbs: r(52, 74, "g"), fat: r(16, 27, "g"), fiber: r(8, 13, "g") },
+    ingredients: [
+      { name: "Grain or starch base", amount: "1–1½ cups", confidence: "Low", evidence: "Assumed from demo dish type" },
+      { name: "Vegetables", amount: "1–2 cups", confidence: "Low", evidence: "Typical recipe pattern" },
+      { name: "Protein", amount: "3–5 oz", confidence: "Low", evidence: "Typical balanced serving" },
+      { name: "Dressing or cooking fat", amount: state.answers.extras || "Some", confidence: "Medium", evidence: "Provided by you" },
+    ],
+    positives: ["Potentially fiber-rich if the base is whole grain", "Protein and vegetables can improve fullness"],
+    watchouts: ["Sauces and oils can shift calories substantially", "Restaurant portions may contain more sodium than a home recipe"],
+    possibleAllergens: ["Exact allergens are unknown in demo mode", "Check sauces for sesame, soy, dairy, or gluten"],
+    sodiumNote: "Cannot be estimated reliably without the recipe or brand details.",
+    glucoseNote: "A larger starch portion may raise blood glucose more quickly; protein, fiber, and fat can slow the meal's absorption.",
+    personalizedNote: `Goal: ${state.profile.goal}. Dietary pattern: ${state.profile.dietaryPattern}. ${state.profile.allergens ? "Avoid your saved allergens: " + state.profile.allergens + "." : "No allergens saved."}`,
+    uncertainty: "High. This demo is intentionally not claiming to recognize the image. Live mode grounds the estimate in visual evidence and web sources.",
+    sources: [], demo: true,
+  };
+  return { needsClarification: false, guess: null, questions: [], analysis, notice: "Demo result — connect the server for live photo analysis." };
+}
+
+/* --------------------------- rendering ----------------------------- */
+function modePill() {
+  const live = isLive();
+  return `<span class="pill"><span class="dot" style="background:${live ? "var(--basil)" : "var(--citrus)"}"></span>${live ? "LIVE" : "DEMO"}</span>`;
+}
+const LOGO = `<svg viewBox="0 0 108 108" aria-hidden="true"><path d="M24,58 A30,30 0 0 0 84,58 L74,58 A20,20 0 0 1 34,58 Z" fill="#fff"/><path d="M52,54 L52,42 Q52,39 54,39 Q56,39 56,42 L56,54 Z" fill="#FFC24D"/><path d="M54,52 C43,52 37,44 39,34 C50,34 56,42 54,52 Z" fill="#FFC24D"/><path d="M54,50 C65,50 71,42 69,32 C58,32 52,40 54,50 Z" fill="#FFB020"/></svg>`;
+
+function render() {
+  const app = $("#app");
+  app.innerHTML = ({ home: homeView, confirm: confirmView, result: resultView, history: historyView, settings: settingsView }[state.screen] || homeView)();
+  wire();
+  window.scrollTo(0, 0);
+}
+
+function homeView() {
+  const p = state.profile;
+  const standalone = window.matchMedia("(display-mode: standalone)").matches;
+  return `
+  <div class="topbar">
+    <div class="mark">${LOGO}</div>
+    <div class="wordmark grow">Snap <span class="amp">&amp;</span> Savor</div>
+    ${modePill()}
+  </div>
+  <section class="hero hero-home">
+    <img src="img/hero_meal.jpg" alt="A healthy bowl of food" />
+    <div class="scrim"></div>
+    <div class="content">
+      <p class="eyebrow">AI nutrition, honestly</p>
+      <h1>Know what's<br/>on your plate.</h1>
+      <p class="sub">Snap a meal. We identify the dish, you confirm, and get calories, macros, and honest health tips in seconds.</p>
+      <div style="height:18px"></div>
+      <button class="btn btn-white" data-act="camera">Scan a meal</button>
+      <button class="btn-link" data-act="gallery">Upload from library</button>
+    </div>
+  </section>
+  <div class="screen stack">
+    <div>
+      <div class="label">How it works</div>
+      <div class="steps" style="margin-top:12px">
+        <div class="step"><div class="num">01</div><div><b>Scan</b><span>One clear photo of your meal.</span></div></div>
+        <div class="step"><div class="num">02</div><div><b>Confirm</b><span>We guess the dish — you tap to confirm or fix it.</span></div></div>
+        <div class="step"><div class="num">03</div><div><b>Savor</b><span>Calorie &amp; macro ranges, health tips, and sources.</span></div></div>
+      </div>
+    </div>
+    <div>
+      <div class="label">Why Snap &amp; Savor</div>
+      <div class="feature" style="margin-top:12px">
+        <img src="img/feature_bowl.jpg" alt="" />
+        <div class="body"><h3>Honest by design</h3><p class="muted small" style="margin:0">Real ranges, ingredient confidence, and cited sources — never fake precision.</p></div>
+      </div>
+    </div>
+    <div class="rowcard" data-act="settings">
+      <div class="accent"></div>
+      <div class="grow"><b style="color:var(--kale)">Tuned to your goals</b><div class="muted small">${esc(p.goal)} · ${esc(p.dietaryPattern)}</div></div>
+      <div class="edit">Edit</div>
+    </div>
+    <div class="btnrow">
+      <button class="btn-ghost" data-act="history">History (${state.history.length})</button>
+      <button class="btn-ghost" data-act="settings">Settings</button>
+    </div>
+    ${standalone ? "" : `<div class="install-hint">Tip: add Snap &amp; Savor to your home screen — on iPhone tap the Share icon → “Add to Home Screen”; on Android use the browser menu → “Install app”.</div>`}
+    <p class="disclaimer">Estimates are educational, not medical advice. Ingredients and portions can be hidden or misidentified.</p>
+  </div>`;
+}
+
+function confirmView() {
+  const g = state.guess;
+  const answered = state.questions.every((q) => (state.answers[q.id] || "").trim());
+  const ready = state.confirmedDish.trim() && answered;
+  const seenBefore = state.learning.some((c) => c.confirmed && (c.confirmed.toLowerCase() === ((g && g.dishName) || "").toLowerCase() || c.confirmed.toLowerCase() === state.confirmedDish.toLowerCase()));
+  const confClass = g ? ({ high: "high", low: "low" }[(g.confidence || "").toLowerCase()] || "") : "";
+  return `
+  <div class="screen stack">
+    <div class="backhead"><button class="backbtn" data-act="home">‹</button><div><h2>Is this your meal?</h2><p>Confirm the dish so we estimate the right thing.</p></div></div>
+    <div class="hero hero-photo" style="margin:0;height:300px;border-radius:26px">
+      <img src="${esc(state.imageDataUrl)}" alt="Your meal" />
+      <div class="scrim"></div>
+      <div class="content">
+        <div><span class="eyebrow" style="margin:0">We think this is</span> ${g ? `<span class="confpill ${confClass}">${esc(g.confidence)} match</span>` : ""}</div>
+        <div class="dish">${esc(state.confirmedDish || (g && g.dishName) || "This dish")}</div>
+        ${seenBefore ? `<div class="confbadge"><span class="dot"></span>Recognized from your history</div>` : ""}
+      </div>
+    </div>
+    <div class="card">
+      <h3>Not quite right?</h3>
+      ${g && g.alternatives && g.alternatives.length ? `<div class="chips" style="margin:10px 0">${g.alternatives.map((o) => `<button class="chip ${state.confirmedDish === o ? "sel" : ""}" data-alt="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : ""}
+      <label class="field"><span>Dish name</span><input type="text" id="dishInput" value="${esc(state.confirmedDish)}" placeholder="Type the real dish" /></label>
+    </div>
+    ${state.questions.map((q) => `
+      <div class="card">
+        <h3 style="font-size:16px">${esc(q.question)}</h3>
+        <div class="chips" style="margin-top:10px">${(q.options || []).map((o) => `<button class="chip ${state.answers[q.id] === o ? "sel" : ""}" data-q="${esc(q.id)}" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+      </div>`).join("")}
+    <label class="field"><span>Add a detail (optional)</span><textarea id="noteInput" placeholder="e.g. cooked in olive oil; large plate">${esc(state.mealNote)}</textarea></label>
+    ${state.notice ? `<div class="note">${esc(state.notice)}</div>` : ""}
+    <button class="btn btn-primary" data-act="reveal" ${ready ? "" : "disabled"}>Reveal nutrition</button>
+    ${ready ? "" : `<p class="disclaimer">Confirm the dish and answer the quick checks to continue.</p>`}
+  </div>`;
+}
+
+function bullets(title, items, cls) {
+  if (!items || !items.length) return "";
+  return `<div class="bullets ${cls}"><h3>${esc(title)}</h3><ul>${items.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>`;
+}
+
+function resultView() {
+  const a = state.analysis; if (!a) return homeView();
+  const m = a.macros;
+  return `
+  <div class="screen flush">
+    <section class="hero hero-photo full">
+      <img src="${esc(state.imageDataUrl)}" alt="Your meal" />
+      <div class="scrim"></div>
+      <div class="topright">${modePill()}</div>
+      <div class="content">
+        <p class="eyebrow" style="margin:0">Your meal</p>
+        <div class="dish">${esc(a.dishName)}</div>
+        <div class="kcal">${esc(rangeText(a.calories))}</div>
+        <div class="kcal-label">estimated calories</div>
+      </div>
+    </section>
+    <div class="screen stack">
+      ${state.notice ? `<div class="note">${esc(state.notice)}</div>` : ""}
+      <div class="card">
+        <p style="margin:0 0 16px;line-height:1.4;font-size:14px">${esc(a.summary)}</p>
+        <div class="macros">
+          <div class="m"><b>${esc(rangeText(m.protein))}</b><span>Protein</span></div>
+          <div class="m"><b>${esc(rangeText(m.carbs))}</b><span>Carbs</span></div>
+          <div class="m"><b>${esc(rangeText(m.fat))}</b><span>Fat</span></div>
+          <div class="m"><b>${esc(rangeText(m.fiber))}</b><span>Fiber</span></div>
+        </div>
+      </div>
+      ${bullets("What's great", a.positives, "good")}
+      ${bullets("Worth watching", a.watchouts, "watch")}
+      <div class="card">
+        <h3>Likely ingredients</h3>
+        ${(a.ingredients || []).map((i) => `<div class="ing"><div class="top"><div class="name">${esc(i.name)}</div>${i.amount ? `<div class="amt">${esc(i.amount)}</div>` : ""}</div><div class="ev">${esc(i.confidence)} confidence · ${esc(i.evidence)}</div></div>`).join("")}
+      </div>
+      <div class="card">
+        <h3>Health context</h3>
+        ${kv("Sodium", a.sodiumNote)}${kv("Blood glucose", a.glucoseNote)}${kv("For your profile", a.personalizedNote)}${a.possibleAllergens && a.possibleAllergens.length ? kv("Possible allergens", a.possibleAllergens.join(" · ")) : ""}
+      </div>
+      ${bullets("How certain is this?", [a.uncertainty], "neutral")}
+      ${a.sources && a.sources.length ? `<div class="card"><h3>Sources consulted</h3>${a.sources.map((s) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener"><div class="t">${esc(s.title)}</div>${s.note ? `<div class="n">${esc(s.note)}</div>` : ""}<div class="u">${esc(s.url)}</div></a>`).join("")}</div>` : ""}
+      <div class="note">This is an estimate, not a diagnosis or a substitute for professional care. If you have a severe allergy or medically prescribed diet, verify ingredients with the cook or package label.</div>
+      <button class="btn btn-kale" data-act="home">Scan another meal</button>
+    </div>
+  </div>`;
+}
+function kv(k, v) { return v ? `<div class="kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>` : ""; }
+
+function historyView() {
+  return `
+  <div class="screen stack">
+    <div class="backhead"><button class="backbtn" data-act="home">‹</button><div><h2>Meal history</h2><p>Your last ${state.history.length} estimates are stored on this device.</p></div></div>
+    ${state.history.length === 0 ? `<div class="note">No meals yet. Scan your first photo to begin.</div>` : state.history.map((h, i) => `
+      <div class="rowcard histrow" data-hist="${i}">
+        <img class="thumb" src="${esc(h.imageDataUrl || "")}" alt="" />
+        <div class="h grow"><b>${esc(h.analysis.dishName)}</b><div class="k">${esc(rangeText(h.analysis.calories))}</div><div class="d">${new Date(h.createdAt).toLocaleString()}</div></div>
+      </div>`).join("")}
+    ${state.history.length ? `<button class="btn-ghost" data-act="clear" style="color:var(--berry)">Clear history</button>` : ""}
+  </div>`;
+}
+
+function settingsView() {
+  const p = state.profile;
+  return `
+  <div class="screen stack">
+    <div class="backhead"><button class="backbtn" data-act="home">‹</button><div><h2>Settings &amp; profile</h2><p>Personalize context and connect live analysis.</p></div></div>
+    <div class="card">
+      <h3>Analysis server</h3>
+      <label class="field"><span>Backend URL (leave blank for demo mode)</span><input type="url" id="setBackend" value="${esc(state.backendUrl)}" placeholder="https://your-backend.example.com" /></label>
+      <label class="field"><span>Access key (optional, if your server requires one)</span><input type="text" id="setKey" value="${esc(state.appKey)}" placeholder="x-app-key" /></label>
+      <p class="muted small" style="margin-top:8px">Never paste an OpenAI API key here — the key stays on your server only.</p>
+    </div>
+    <div class="card">
+      <h3>Your food context</h3>
+      <label class="field"><span>Goal</span><input type="text" id="setGoal" value="${esc(p.goal)}" /></label>
+      <label class="field"><span>Dietary pattern</span><input type="text" id="setPattern" value="${esc(p.dietaryPattern)}" /></label>
+      <label class="field"><span>Allergens to flag</span><input type="text" id="setAllergens" value="${esc(p.allergens)}" /></label>
+      <label class="field"><span>Optional health context</span><textarea id="setHealth">${esc(p.healthContext)}</textarea></label>
+    </div>
+    <div class="note">Your profile and history stay on this device. For live analysis, the current photo, note, answers, and profile are sent to the server you configure.</div>
+    <button class="btn btn-primary" data-act="saveSettings">Save settings</button>
+  </div>`;
+}
+
+/* ----------------------------- events ------------------------------ */
+function wire() {
+  document.querySelectorAll("[data-act]").forEach((el) => {
+    el.onclick = () => act(el.getAttribute("data-act"));
+  });
+  document.querySelectorAll("[data-alt]").forEach((el) => { el.onclick = () => { state.confirmedDish = el.getAttribute("data-alt"); render(); }; });
+  document.querySelectorAll("[data-q]").forEach((el) => { el.onclick = () => { state.answers[el.getAttribute("data-q")] = el.getAttribute("data-opt"); render(); }; });
+  document.querySelectorAll("[data-hist]").forEach((el) => { el.onclick = () => openHistory(parseInt(el.getAttribute("data-hist"), 10)); });
+
+  const dish = $("#dishInput"); if (dish) dish.oninput = (e) => { state.confirmedDish = e.target.value; syncReveal(); };
+  const note = $("#noteInput"); if (note) note.oninput = (e) => { state.mealNote = e.target.value; };
+}
+
+function syncReveal() {
+  const answered = state.questions.every((q) => (state.answers[q.id] || "").trim());
+  const btn = document.querySelector('[data-act="reveal"]');
+  if (btn) btn.disabled = !(state.confirmedDish.trim() && answered);
+}
+
+function act(a) {
+  switch (a) {
+    case "camera": $("#cameraInput").click(); break;
+    case "gallery": $("#galleryInput").click(); break;
+    case "home": startNewMeal(); break;
+    case "history": state.screen = "history"; render(); break;
+    case "settings": state.screen = "settings"; render(); break;
+    case "reveal": runAnalysis(); break;
+    case "clear": state.history = []; state.learning = []; LS.del("ss_history"); LS.del("ss_learning"); render(); break;
+    case "saveSettings": saveSettings(); break;
+  }
+}
+
+function openHistory(i) {
+  const h = state.history[i]; if (!h) return;
+  Object.assign(state, { screen: "result", analysis: h.analysis, imageDataUrl: h.imageDataUrl, notice: h.analysis.demo ? "Saved demo result" : "Saved analysis" });
+  render();
+}
+
+function saveSettings() {
+  state.backendUrl = ($("#setBackend").value || "").trim().replace(/\/+$/, "");
+  state.appKey = ($("#setKey").value || "").trim();
+  state.profile = {
+    goal: $("#setGoal").value || DEFAULT_PROFILE.goal,
+    dietaryPattern: $("#setPattern").value || DEFAULT_PROFILE.dietaryPattern,
+    allergens: $("#setAllergens").value || "",
+    healthContext: $("#setHealth").value || "",
+  };
+  LS.set("ss_backendUrl", state.backendUrl);
+  LS.set("ss_appKey", state.appKey);
+  LS.set("ss_profile", state.profile);
+  state.screen = "home"; render();
+  toast(isLive() ? "Live analysis is configured." : "Demo mode is active.");
+}
+
+/* --------------------------- overlay/toast ------------------------- */
+function showOverlay(msg) { $("#overlayMsg").textContent = msg; $("#overlay").hidden = false; }
+function hideOverlay() { $("#overlay").hidden = true; }
+let toastTimer;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3200); }
+
+/* ------------------------------ boot ------------------------------- */
+$("#cameraInput").addEventListener("change", (e) => onPhoto(e.target.files[0]));
+$("#galleryInput").addEventListener("change", (e) => onPhoto(e.target.files[0]));
+render();
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+}

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Snap &amp; Savor</title>
+  <meta name="description" content="Snap a meal, confirm the dish, and get honest calorie and nutrition estimates." />
+  <meta name="theme-color" content="#0E5C3B" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Snap & Savor" />
+  <link rel="stylesheet" href="styles.css?v=2" />
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+
+  <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden />
+  <input id="galleryInput" type="file" accept="image/*" hidden />
+
+  <div id="overlay" class="overlay" hidden>
+    <div class="spinner" aria-hidden="true"></div>
+    <p id="overlayMsg" class="overlay-msg"></p>
+    <p class="overlay-sub">Checking visual evidence, recipe patterns, and nutrition context.</p>
+  </div>
+
+  <div id="toast" class="toast" hidden role="alert"></div>
+
+  <script src="app.js?v=2"></script>
+</body>
+</html>
