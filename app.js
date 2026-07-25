@@ -8,6 +8,7 @@ const LS = {
 };
 
 const DEFAULT_PROFILE = { goal: "Eat with more awareness", dietaryPattern: "No preference", allergens: "", healthContext: "" };
+const DEFAULT_BACKEND = "https://snap-savor-backend-0ap3.onrender.com";
 
 const state = {
   screen: "home",
@@ -21,7 +22,7 @@ const state = {
   analysis: null,
   notice: "",
   error: null,
-  backendUrl: LS.get("ss_backendUrl", ""),
+  backendUrl: LS.get("ss_backendUrl", DEFAULT_BACKEND),
   appKey: LS.get("ss_appKey", ""),
   profile: Object.assign({}, DEFAULT_PROFILE, LS.get("ss_profile", {})),
   history: LS.get("ss_history", []),
