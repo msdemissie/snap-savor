@@ -19,6 +19,14 @@ function pctDaily(range, target) {
   if (!range || !target || target <= 0) return 0;
   return Math.round(((range.low + range.high) / 2 / target) * 100);
 }
+// Repair a mistyped backend URL (missing slashes or scheme) so it is always valid.
+function normalizeBackendUrl(raw) {
+  let url = (raw || "").trim().replace(/\/+$/, "");
+  if (!url) return "";
+  url = url.replace(/^(https?):\/{0,2}/i, (_, s) => s.toLowerCase() + "://");
+  if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+  return url;
+}
 
 const state = {
   screen: "home",
@@ -443,7 +451,7 @@ function openHistory(i) {
 }
 
 function saveSettings() {
-  state.backendUrl = ($("#setBackend").value || "").trim().replace(/\/+$/, "");
+  state.backendUrl = normalizeBackendUrl($("#setBackend").value || "");
   state.appKey = ($("#setKey").value || "").trim();
   const targetRaw = parseInt($("#setCalorieTarget").value, 10);
   const target = targetRaw >= 800 && targetRaw <= 8000 ? targetRaw : 2000;
