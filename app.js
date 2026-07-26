@@ -7,8 +7,18 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch {} },
 };
 
-const DEFAULT_PROFILE = { goal: "Eat with more awareness", dietaryPattern: "No preference", allergens: "", healthContext: "" };
+const DEFAULT_PROFILE = { goal: "Eat with more awareness", dietaryPattern: "No preference", allergens: "", healthContext: "", dailyCalorieTarget: 2000 };
 const DEFAULT_BACKEND = "https://snap-savor-backend-0ap3.onrender.com";
+
+// FDA Daily Values for a 2,000 kcal diet, scaled to the user's target.
+function dailyTargets(cal) {
+  const f = (cal || 2000) / 2000;
+  return { calories: cal || 2000, protein: 50 * f, carbs: 275 * f, fat: 78 * f, fiber: 28 * f };
+}
+function pctDaily(range, target) {
+  if (!range || !target || target <= 0) return 0;
+  return Math.round(((range.low + range.high) / 2 / target) * 100);
+}
 
 const state = {
   screen: "home",
@@ -304,6 +314,9 @@ function bullets(title, items, cls) {
 function resultView() {
   const a = state.analysis; if (!a) return homeView();
   const m = a.macros;
+  const target = Number(state.profile.dailyCalorieTarget) || 2000;
+  const daily = dailyTargets(target);
+  const tl = target.toLocaleString();
   return `
   <div class="screen flush">
     <section class="hero hero-photo full">
@@ -314,7 +327,7 @@ function resultView() {
         <p class="eyebrow" style="margin:0">Your meal</p>
         <div class="dish">${esc(a.dishName)}</div>
         <div class="kcal">${esc(rangeText(a.calories))}</div>
-        <div class="kcal-label">estimated calories</div>
+        <div class="kcal-label">estimated calories · ≈${pctDaily(a.calories, daily.calories)}% of a ${tl} kcal day</div>
       </div>
     </section>
     <div class="screen stack">
@@ -322,10 +335,14 @@ function resultView() {
       <div class="card">
         <p style="margin:0 0 16px;line-height:1.4;font-size:14px">${esc(a.summary)}</p>
         <div class="macros">
-          <div class="m"><b>${esc(rangeText(m.protein))}</b><span>Protein</span></div>
-          <div class="m"><b>${esc(rangeText(m.carbs))}</b><span>Carbs</span></div>
-          <div class="m"><b>${esc(rangeText(m.fat))}</b><span>Fat</span></div>
-          <div class="m"><b>${esc(rangeText(m.fiber))}</b><span>Fiber</span></div>
+          <div class="m"><b>${esc(rangeText(m.protein))}</b><span>Protein</span><span class="pct">≈${pctDaily(m.protein, daily.protein)}%</span></div>
+          <div class="m"><b>${esc(rangeText(m.carbs))}</b><span>Carbs</span><span class="pct">≈${pctDaily(m.carbs, daily.carbs)}%</span></div>
+          <div class="m"><b>${esc(rangeText(m.fat))}</b><span>Fat</span><span class="pct">≈${pctDaily(m.fat, daily.fat)}%</span></div>
+          <div class="m"><b>${esc(rangeText(m.fiber))}</b><span>Fiber</span><span class="pct">≈${pctDaily(m.fiber, daily.fiber)}%</span></div>
+        </div>
+        <div class="dvnote">
+          <span>≈ % of daily values for a ${tl} kcal target.</span>
+          <a data-act="settings">Adjust</a>
         </div>
       </div>
       ${bullets("What's great", a.positives, "good")}
@@ -370,6 +387,10 @@ function settingsView() {
       <label class="field"><span>Backend URL (leave blank for demo mode)</span><input type="url" id="setBackend" value="${esc(state.backendUrl)}" placeholder="https://your-backend.example.com" /></label>
       <label class="field"><span>Access key (optional, if your server requires one)</span><input type="text" id="setKey" value="${esc(state.appKey)}" placeholder="x-app-key" /></label>
       <p class="muted small" style="margin-top:8px">Never paste an OpenAI API key here — the key stays on your server only.</p>
+    </div>
+    <div class="card">
+      <h3>Daily calorie target</h3>
+      <label class="field"><span>Calories per day — optional, used to show each meal's % of your day (defaults to 2,000)</span><input type="number" inputmode="numeric" id="setCalorieTarget" value="${esc(p.dailyCalorieTarget || 2000)}" placeholder="2000" /></label>
     </div>
     <div class="card">
       <h3>Your food context</h3>
@@ -424,11 +445,14 @@ function openHistory(i) {
 function saveSettings() {
   state.backendUrl = ($("#setBackend").value || "").trim().replace(/\/+$/, "");
   state.appKey = ($("#setKey").value || "").trim();
+  const targetRaw = parseInt($("#setCalorieTarget").value, 10);
+  const target = targetRaw >= 800 && targetRaw <= 8000 ? targetRaw : 2000;
   state.profile = {
     goal: $("#setGoal").value || DEFAULT_PROFILE.goal,
     dietaryPattern: $("#setPattern").value || DEFAULT_PROFILE.dietaryPattern,
     allergens: $("#setAllergens").value || "",
     healthContext: $("#setHealth").value || "",
+    dailyCalorieTarget: target,
   };
   LS.set("ss_backendUrl", state.backendUrl);
   LS.set("ss_appKey", state.appKey);

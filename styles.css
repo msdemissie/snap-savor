@@ -98,7 +98,11 @@ body {
 .macros { display: flex; justify-content: space-between; margin-top: 16px; }
 .macros .m { text-align: center; }
 .macros .m b { display: block; color: var(--kale); font-weight: 900; font-size: 15px; }
-.macros .m span { color: var(--muted); font-size: 11px; }
+.macros .m span { display: block; color: var(--muted); font-size: 11px; }
+.macros .m .pct { color: var(--basil); font-weight: 700; }
+.dvnote { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #E7E5DE; }
+.dvnote span { flex: 1; color: var(--muted); font-size: 12px; line-height: 1.35; }
+.dvnote a { color: var(--basil); font-weight: 700; font-size: 13px; cursor: pointer; }
 
 /* Bullet cards */
 .bullets { border-radius: 22px; padding: 19px; }
