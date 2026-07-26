@@ -1,0 +1,18 @@
+name: Keep backend warm
+
+# Pings the Render backend so its free tier does not sleep, which removes the
+# ~30-60s cold-start delay on the first scan. Runs on GitHub's infrastructure
+# (free for public repositories). GitHub may batch/delay scheduled runs, so the
+# real interval is "roughly every 10-15 minutes" — enough to keep it warm.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /health
+        run: |
+          curl -fsS --max-time 90 https://snap-savor-backend-0ap3.onrender.com/health || true
