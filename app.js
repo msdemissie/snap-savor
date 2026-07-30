@@ -19,6 +19,12 @@ function pctDaily(range, target) {
   if (!range || !target || target <= 0) return 0;
   return Math.round(((range.low + range.high) / 2 / target) * 100);
 }
+// Micronutrient Daily Values are fixed (not calorie-scaled).
+const MICRO_DV = { calcium: 1300, vitaminA: 900, vitaminC: 90, vitaminD: 20 };
+function hasMicros(a) {
+  const m = a.micros;
+  return !!m && [m.calcium, m.vitaminA, m.vitaminC, m.vitaminD].some((x) => x && x.high > 0);
+}
 // Repair a mistyped backend URL (missing slashes or scheme) so it is always valid.
 function normalizeBackendUrl(raw) {
   let url = (raw || "").trim().replace(/\/+$/, "");
@@ -196,6 +202,7 @@ function demoAnalyze() {
     summary: "A demonstration estimate based on the dish you confirmed and your answers, not visual recognition of the photo.",
     calories: r(430 + adj, 610 + adj, "kcal"),
     macros: { protein: r(18, 27, "g"), carbs: r(52, 74, "g"), fat: r(16, 27, "g"), fiber: r(8, 13, "g") },
+    micros: { calcium: r(120, 220, "mg"), vitaminA: r(180, 420, "mcg"), vitaminC: r(15, 45, "mg"), vitaminD: r(1, 4, "mcg") },
     ingredients: [
       { name: "Grain or starch base", amount: "1–1½ cups", confidence: "Low", evidence: "Assumed from demo dish type" },
       { name: "Vegetables", amount: "1–2 cups", confidence: "Low", evidence: "Typical recipe pattern" },
@@ -348,6 +355,12 @@ function resultView() {
           <div class="m"><b>${esc(rangeText(m.fat))}</b><span>Fat</span><span class="pct">≈${pctDaily(m.fat, daily.fat)}%</span></div>
           <div class="m"><b>${esc(rangeText(m.fiber))}</b><span>Fiber</span><span class="pct">≈${pctDaily(m.fiber, daily.fiber)}%</span></div>
         </div>
+        ${hasMicros(a) ? `<div class="macros" style="margin-top:14px">
+          <div class="m"><b>${esc(rangeText(a.micros.calcium))}</b><span>Calcium</span><span class="pct">≈${pctDaily(a.micros.calcium, MICRO_DV.calcium)}%</span></div>
+          <div class="m"><b>${esc(rangeText(a.micros.vitaminA))}</b><span>Vit A</span><span class="pct">≈${pctDaily(a.micros.vitaminA, MICRO_DV.vitaminA)}%</span></div>
+          <div class="m"><b>${esc(rangeText(a.micros.vitaminC))}</b><span>Vit C</span><span class="pct">≈${pctDaily(a.micros.vitaminC, MICRO_DV.vitaminC)}%</span></div>
+          <div class="m"><b>${esc(rangeText(a.micros.vitaminD))}</b><span>Vit D</span><span class="pct">≈${pctDaily(a.micros.vitaminD, MICRO_DV.vitaminD)}%</span></div>
+        </div>` : ""}
         <div class="dvnote">
           <span>≈ % of daily values for a ${tl} kcal target.</span>
           <a data-act="settings">Adjust</a>
