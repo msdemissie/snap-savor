@@ -53,12 +53,53 @@ const state = {
   learning: LS.get("ss_learning", []),
   summaryDay: "today",
   missingMeals: [],
+  // Per-meal include/exclude and portion multiplier, keyed by meal id:
+  // { [id]: { included: bool, factor: number } }
+  mealAdjust: {},
+  editingMealId: null,
   dailySummary: null,
   dailyPromptOptIn: LS.get("ss_dailyPrompt", null), // null = never asked
 };
 
 /* --------------------------- daily summary ------------------------- */
 function dayIndex(ms) { const d = new Date(ms); return Math.floor((ms - d.getTimezoneOffset() * 60000) / 86400000); }
+// Include/exclude + portion multiplier for one scanned meal.
+function adjustFor(id) {
+  const a = state.mealAdjust[id];
+  return { included: a ? a.included !== false : true, factor: a && a.factor > 0 ? a.factor : 1 };
+}
+function setAdjust(id, patch) {
+  state.mealAdjust[id] = Object.assign({ included: true, factor: 1 }, state.mealAdjust[id], patch);
+}
+function scaleRange(r, f) {
+  if (!r) return r;
+  return { low: Math.round(r.low * f), high: Math.round(r.high * f), unit: r.unit };
+}
+function scaleAnalysis(a, f) {
+  if (f === 1) return a;
+  const out = Object.assign({}, a);
+  out.calories = scaleRange(a.calories, f);
+  if (a.macros) {
+    out.macros = {};
+    ["protein", "carbs", "fat", "fiber"].forEach((k) => { out.macros[k] = scaleRange(a.macros[k], f); });
+  }
+  if (a.micros) {
+    out.micros = {};
+    ["calcium", "vitaminA", "vitaminC", "vitaminD"].forEach((k) => { out.micros[k] = scaleRange(a.micros[k], f); });
+  }
+  return out;
+}
+// Formats a multiplier the way a person would say it: 0.5×, 1×, 2×.
+function factorLabel(f) {
+  if (Math.abs(f - 1) < 0.001) return "1×";
+  return (Math.round(f * 100) / 100).toString().replace(/\.00$/, "") + "×";
+}
+// Meals for the day, after include/exclude and portion scaling.
+function adjustedMealsForDay(day) {
+  return mealsForDay(day)
+    .filter((m) => adjustFor(m.id).included)
+    .map((m) => Object.assign({}, m, { analysis: scaleAnalysis(m.analysis, adjustFor(m.id).factor), _factor: adjustFor(m.id).factor }));
+}
 function mealsForDay(day) {
   const today = dayIndex(Date.now());
   const want = day === "yesterday" ? today - 1 : today;
@@ -188,9 +229,9 @@ async function handleResponse(resp) {
 }
 
 async function buildDailySummary() {
-  const meals = mealsForDay(state.summaryDay);
+  const meals = adjustedMealsForDay(state.summaryDay);
   if (!meals.length && !state.missingMeals.length) {
-    toast("Add at least one meal photo or describe what you ate.");
+    toast("Include at least one meal, or describe what you ate.");
     return;
   }
   showOverlay("Adding up your day…");
@@ -217,6 +258,8 @@ async function callDailySummary(meals) {
       meals: meals.map((m) => ({
         dishName: m.analysis.dishName, calories: m.analysis.calories,
         macros: m.analysis.macros, micros: m.analysis.micros,
+        // Values above are already scaled; servings tells the model why.
+        servings: m._factor || 1,
       })),
       missingItems: state.missingMeals,
       historyHints: summaryHistoryHints(),
@@ -485,8 +528,10 @@ function kv(k, v) { return v ? `<div class="kv"><div class="k">${esc(k)}</div><d
 
 function daySetupView() {
   const meals = mealsForDay(state.summaryDay);
-  const ready = meals.length || state.missingMeals.length;
+  const includedCount = meals.filter((m) => adjustFor(m.id).included).length;
+  const ready = includedCount || state.missingMeals.length;
   return `
+  ${state.editingMealId != null ? mealDialog(meals.find((m) => String(m.id) === String(state.editingMealId))) : ""}
   <div class="screen stack">
     <div class="backhead"><button class="backbtn" data-act="home">‹</button><div><h2>Summarize your day</h2><p>Add up everything you ate, including what you didn't photograph.</p></div></div>
     <div class="chips">
@@ -494,10 +539,21 @@ function daySetupView() {
       <button class="chip ${state.summaryDay === "yesterday" ? "sel" : ""}" data-day="yesterday">Yesterday</button>
     </div>
     <div class="card">
-      <h3>Photographed meals (${meals.length})</h3>
+      <h3>Photographed meals (${includedCount}/${meals.length})</h3>
       ${meals.length === 0
         ? `<p class="muted small" style="margin:6px 0 0">No meals were scanned on this day. You can still describe what you ate below.</p>`
-        : meals.map((m) => `<div class="ing"><div class="top"><div class="name">${esc(m.analysis.dishName)}</div><div class="amt">${esc(rangeText(m.analysis.calories))}</div></div></div>`).join("")}
+        : meals.map((m) => {
+            const adj = adjustFor(m.id);
+            const scaled = scaleAnalysis(m.analysis, adj.factor);
+            return `<div class="mealrow ${adj.included ? "" : "off"}">
+              <button class="tick ${adj.included ? "on" : ""}" data-toggle="${m.id}" aria-label="${adj.included ? "Exclude" : "Include"} ${esc(m.analysis.dishName)}">${adj.included ? "✓" : ""}</button>
+              <div class="mealinfo">
+                <div class="name">${esc(m.analysis.dishName)}</div>
+                <div class="sub">${esc(rangeText(scaled.calories))}${adj.factor !== 1 ? ` · ${factorLabel(adj.factor)} portion` : ""}${adj.included ? "" : " · excluded"}</div>
+              </div>
+              <a class="adjustlink" data-edit="${m.id}">Adjust</a>
+            </div>`;
+          }).join("")}
     </div>
     <div class="card">
       <h3>Anything you didn't photograph?</h3>
@@ -508,6 +564,39 @@ function daySetupView() {
     </div>
     <div class="note">This summary is optional and runs only when you ask for it.</div>
     <button class="btn btn-primary" data-act="buildSummary" ${ready ? "" : "disabled"}>Summarize my day</button>
+  </div>`;
+}
+
+// Per-meal adjustment dialog: include/exclude and portion multiplier.
+function mealDialog(meal) {
+  if (!meal) return "";
+  const adj = adjustFor(meal.id);
+  const scaled = scaleAnalysis(meal.analysis, adj.factor);
+  const presets = [0.25, 0.5, 0.75, 1, 1.5, 2, 3];
+  return `
+  <div class="modal-wrap" data-act="closeDialog">
+    <div class="modal" data-stop="1">
+      <h3>${esc(meal.analysis.dishName)}</h3>
+      <p class="muted small" style="margin:2px 0 14px">Scanned ${new Date(meal.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · originally ${esc(rangeText(meal.analysis.calories))}</p>
+
+      <div class="dlgrow">
+        <div><b>Include in summary</b><div class="muted small">Turn off to leave this meal out.</div></div>
+        <button class="switch ${adj.included ? "on" : ""}" data-dlg-toggle="${meal.id}" role="switch" aria-checked="${adj.included}"><span></span></button>
+      </div>
+
+      <div class="${adj.included ? "" : "dimmed"}">
+        <div style="margin-top:16px"><b>Portion eaten</b><div class="muted small">Use a fraction if you ate less, or a multiple if you repeated it.</div></div>
+        <div class="chips" style="margin-top:10px">
+          ${presets.map((p) => `<button class="chip ${Math.abs(adj.factor - p) < 0.001 ? "sel" : ""}" data-factor="${p}">${factorLabel(p)}</button>`).join("")}
+        </div>
+        <label class="field"><span>Or enter your own (e.g. 0.5 or 2.5)</span><input type="number" step="0.25" min="0.1" max="10" id="factorInput" value="${adj.factor}" /></label>
+        <div class="dvnote" style="margin-top:10px">
+          <span>Counts as <b style="color:var(--kale)">${esc(rangeText(scaled.calories))}</b> toward your day.</span>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" data-act="closeDialog" style="margin-top:16px">Done</button>
+    </div>
   </div>`;
 }
 
@@ -596,6 +685,29 @@ function wire() {
   document.querySelectorAll("[data-day]").forEach((el) => { el.onclick = () => { state.summaryDay = el.getAttribute("data-day"); state.dailySummary = null; render(); }; });
   document.querySelectorAll("[data-rm]").forEach((el) => { el.onclick = () => { state.missingMeals.splice(parseInt(el.getAttribute("data-rm"), 10), 1); render(); }; });
 
+  // Daily-summary meal adjustments.
+  document.querySelectorAll("[data-toggle]").forEach((el) => {
+    el.onclick = () => { const id = el.getAttribute("data-toggle"); setAdjust(id, { included: !adjustFor(id).included }); render(); };
+  });
+  document.querySelectorAll("[data-edit]").forEach((el) => {
+    el.onclick = () => { state.editingMealId = el.getAttribute("data-edit"); render(); };
+  });
+  document.querySelectorAll("[data-dlg-toggle]").forEach((el) => {
+    el.onclick = (e) => { e.stopPropagation(); const id = el.getAttribute("data-dlg-toggle"); setAdjust(id, { included: !adjustFor(id).included }); render(); };
+  });
+  document.querySelectorAll("[data-factor]").forEach((el) => {
+    el.onclick = (e) => { e.stopPropagation(); setAdjust(state.editingMealId, { factor: parseFloat(el.getAttribute("data-factor")) }); render(); };
+  });
+  document.querySelectorAll("[data-stop]").forEach((el) => { el.onclick = (e) => e.stopPropagation(); });
+  const factorInput = $("#factorInput");
+  if (factorInput) {
+    factorInput.onchange = (e) => {
+      const v = parseFloat(e.target.value);
+      if (v > 0 && v <= 10) setAdjust(state.editingMealId, { factor: v });
+      render();
+    };
+  }
+
   const dish = $("#dishInput"); if (dish) dish.oninput = (e) => { state.confirmedDish = e.target.value; syncReveal(); };
   const note = $("#noteInput"); if (note) note.oninput = (e) => { state.mealNote = e.target.value; };
 }
@@ -616,7 +728,8 @@ function act(a) {
     case "reveal": runAnalysis(); break;
     case "clear": state.history = []; state.learning = []; LS.del("ss_history"); LS.del("ss_learning"); render(); break;
     case "saveSettings": saveSettings(); break;
-    case "daySetup": state.screen = "daySetup"; state.dailySummary = null; render(); break;
+    case "daySetup": state.screen = "daySetup"; state.dailySummary = null; state.editingMealId = null; render(); break;
+    case "closeDialog": state.editingMealId = null; render(); break;
     case "addMissing": {
       const input = $("#missingInput");
       const v = (input && input.value || "").trim();

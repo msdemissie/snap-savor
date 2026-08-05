@@ -181,3 +181,30 @@ textarea { min-height: 64px; resize: vertical; }
 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--ink); color: #fff; padding: 14px 18px; border-radius: 14px; max-width: 90%; z-index: 60; font-size: 14px; }
 .install-hint { background: var(--mint); border-radius: 16px; padding: 14px; color: var(--kale); font-size: 13px; line-height: 1.4; }
+
+/* Daily summary — per-meal include/exclude + portion adjustment */
+.mealrow { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+.mealrow + .mealrow { border-top: 1px solid #E7E5DE; }
+.mealrow.off { opacity: .5; }
+.mealrow .mealinfo { flex: 1; min-width: 0; }
+.mealrow .name { font-weight: 700; font-size: 15px; color: var(--ink); }
+.mealrow .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.mealrow .adjustlink { color: var(--basil); font-weight: 700; font-size: 13px; cursor: pointer; flex: none; }
+.tick { width: 26px; height: 26px; flex: none; border-radius: 8px; border: 1.5px solid #C4CFC8;
+  background: #fff; color: #fff; font-size: 15px; font-weight: 900; line-height: 1; cursor: pointer; padding: 0; }
+.tick.on { background: var(--basil); border-color: var(--basil); }
+
+.modal-wrap { position: absolute; inset: 0; background: rgba(14,38,30,.55); z-index: 40;
+  display: flex; align-items: flex-end; justify-content: center; min-height: 100vh; padding: 16px; }
+.modal { background: var(--card); border-radius: 24px; padding: 22px; width: 100%; max-width: 460px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.25); margin-bottom: env(safe-area-inset-bottom); }
+.modal h3 { margin: 0; color: var(--kale); font-size: 19px; font-weight: 800; }
+.dlgrow { display: flex; align-items: center; gap: 12px; }
+.dlgrow > div { flex: 1; }
+.dimmed { opacity: .45; pointer-events: none; }
+.switch { width: 50px; height: 30px; border-radius: 30px; border: 0; background: #C4CFC8; position: relative;
+  cursor: pointer; flex: none; padding: 0; transition: background .15s; }
+.switch span { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%;
+  background: #fff; transition: transform .15s; }
+.switch.on { background: var(--basil); }
+.switch.on span { transform: translateX(20px); }

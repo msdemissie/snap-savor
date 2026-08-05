@@ -1,4 +1,4 @@
-const CACHE = "snap-savor-v8";
+const CACHE = "snap-savor-v9";
 
 // Big, immutable assets are safe to serve cache-first.
 const MEDIA = [
