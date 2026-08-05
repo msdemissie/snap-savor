@@ -51,7 +51,22 @@ const state = {
   profile: Object.assign({}, DEFAULT_PROFILE, LS.get("ss_profile", {})),
   history: LS.get("ss_history", []),
   learning: LS.get("ss_learning", []),
+  summaryDay: "today",
+  missingMeals: [],
+  dailySummary: null,
+  dailyPromptOptIn: LS.get("ss_dailyPrompt", null), // null = never asked
 };
+
+/* --------------------------- daily summary ------------------------- */
+function dayIndex(ms) { const d = new Date(ms); return Math.floor((ms - d.getTimezoneOffset() * 60000) / 86400000); }
+function mealsForDay(day) {
+  const today = dayIndex(Date.now());
+  const want = day === "yesterday" ? today - 1 : today;
+  return state.history.filter((h) => dayIndex(h.createdAt) === want);
+}
+function summaryHistoryHints() {
+  return state.history.slice(0, 10).map((h) => `${h.analysis.dishName}, ${rangeText(h.analysis.calories)}`);
+}
 
 /* ----------------------------- helpers ----------------------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -172,6 +187,85 @@ async function handleResponse(resp) {
   hideOverlay(); render();
 }
 
+async function buildDailySummary() {
+  const meals = mealsForDay(state.summaryDay);
+  if (!meals.length && !state.missingMeals.length) {
+    toast("Add at least one meal photo or describe what you ate.");
+    return;
+  }
+  showOverlay("Adding up your day…");
+  try {
+    const summary = isLive() ? await callDailySummary(meals) : demoDailySummary(meals);
+    state.dailySummary = summary;
+    state.screen = "daySummary";
+    hideOverlay();
+    render();
+  } catch (e) {
+    hideOverlay();
+    toast(e.message || "Could not build the summary. Try again.");
+  }
+}
+
+async function callDailySummary(meals) {
+  const url = state.backendUrl.replace(/\/+$/, "") + "/daily-summary";
+  const headers = { "Content-Type": "application/json" };
+  if (state.appKey) headers["x-app-key"] = state.appKey;
+  const res = await fetch(url, {
+    method: "POST", headers,
+    body: JSON.stringify({
+      date: state.summaryDay,
+      meals: meals.map((m) => ({
+        dishName: m.analysis.dishName, calories: m.analysis.calories,
+        macros: m.analysis.macros, micros: m.analysis.micros,
+      })),
+      missingItems: state.missingMeals,
+      historyHints: summaryHistoryHints(),
+      profile: state.profile,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+  data.mealCount = meals.length;
+  return data;
+}
+
+function demoDailySummary(meals) {
+  const r = (l, h, u) => ({ low: l, high: h, unit: u });
+  const sum = (pick, unit) => {
+    let lo = 0, hi = 0;
+    meals.forEach((m) => { const v = pick(m.analysis); if (v) { lo += v.low; hi += v.high; } });
+    return r(lo, hi, unit);
+  };
+  const per = 150, perHi = 320, n = state.missingMeals.length;
+  const cal = sum((a) => a.calories, "kcal");
+  return {
+    headline: "Your day in demo mode",
+    narrative: "This demo totals the meals saved on this device and adds a flat placeholder for anything you described. Connect a server for a real estimate of un-photographed items.",
+    totals: {
+      calories: r(cal.low + per * n, cal.high + perHi * n, "kcal"),
+      protein: sum((a) => a.macros && a.macros.protein, "g"),
+      carbs: sum((a) => a.macros && a.macros.carbs, "g"),
+      fat: sum((a) => a.macros && a.macros.fat, "g"),
+      fiber: sum((a) => a.macros && a.macros.fiber, "g"),
+      calcium: sum((a) => a.micros && a.micros.calcium, "mg"),
+      vitaminA: sum((a) => a.micros && a.micros.vitaminA, "mcg"),
+      vitaminC: sum((a) => a.micros && a.micros.vitaminC, "mg"),
+      vitaminD: sum((a) => a.micros && a.micros.vitaminD, "mcg"),
+    },
+    estimatedItems: state.missingMeals.map((d) => ({ description: d, calories: r(per, perHi, "kcal"), basis: "Demo placeholder, not a real estimate", confidence: "Low" })),
+    wentWell: [
+      `You logged ${meals.length} meal${meals.length === 1 ? "" : "s"} — tracking itself builds awareness.`,
+      "Describing what you didn't photograph keeps the day's picture honest.",
+    ],
+    worthWatching: [
+      "Demo mode cannot judge your actual food, so treat these numbers as illustration only.",
+      "Un-photographed items are the biggest source of error in any daily total.",
+    ],
+    uncertainty: "Very high. This is a demonstration, not an estimate of what you actually ate.",
+    mealCount: meals.length,
+  };
+}
+
 function startNewMeal() {
   Object.assign(state, { screen: "home", imageDataUrl: null, imageBase64: null, mealNote: "", guess: null, confirmedDish: "", questions: [], answers: {}, analysis: null, notice: "", error: null });
   render();
@@ -230,7 +324,7 @@ const LOGO = `<svg viewBox="0 0 108 108" aria-hidden="true"><path d="M24,58 A30,
 
 function render() {
   const app = $("#app");
-  app.innerHTML = ({ home: homeView, confirm: confirmView, result: resultView, history: historyView, settings: settingsView }[state.screen] || homeView)();
+  app.innerHTML = ({ home: homeView, confirm: confirmView, result: resultView, history: historyView, settings: settingsView, daySetup: daySetupView, daySummary: daySummaryView }[state.screen] || homeView)();
   wire();
   window.scrollTo(0, 0);
 }
@@ -264,6 +358,10 @@ function homeView() {
         <div class="step"><div class="num">02</div><div><b>Confirm</b><span>We guess the dish — you tap to confirm or fix it.</span></div></div>
         <div class="step"><div class="num">03</div><div><b>Savor</b><span>Calorie &amp; macro ranges, health tips, and sources.</span></div></div>
       </div>
+    </div>
+    <div class="rowcard" data-act="daySetup">
+      <div class="grow"><b style="color:var(--kale)">Summarize your day</b><div class="muted small">Totals, highlights, and anything you didn't photograph.</div></div>
+      <div class="edit">→</div>
     </div>
     <div>
       <div class="label">Why Snap &amp; Savor</div>
@@ -385,6 +483,68 @@ function resultView() {
 }
 function kv(k, v) { return v ? `<div class="kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>` : ""; }
 
+function daySetupView() {
+  const meals = mealsForDay(state.summaryDay);
+  const ready = meals.length || state.missingMeals.length;
+  return `
+  <div class="screen stack">
+    <div class="backhead"><button class="backbtn" data-act="home">‹</button><div><h2>Summarize your day</h2><p>Add up everything you ate, including what you didn't photograph.</p></div></div>
+    <div class="chips">
+      <button class="chip ${state.summaryDay === "today" ? "sel" : ""}" data-day="today">Today</button>
+      <button class="chip ${state.summaryDay === "yesterday" ? "sel" : ""}" data-day="yesterday">Yesterday</button>
+    </div>
+    <div class="card">
+      <h3>Photographed meals (${meals.length})</h3>
+      ${meals.length === 0
+        ? `<p class="muted small" style="margin:6px 0 0">No meals were scanned on this day. You can still describe what you ate below.</p>`
+        : meals.map((m) => `<div class="ing"><div class="top"><div class="name">${esc(m.analysis.dishName)}</div><div class="amt">${esc(rangeText(m.analysis.calories))}</div></div></div>`).join("")}
+    </div>
+    <div class="card">
+      <h3>Anything you didn't photograph?</h3>
+      <p class="muted small" style="margin:6px 0 10px">Describe each missed meal, snack, or drink. We'll estimate it using your past meals as a guide.</p>
+      ${state.missingMeals.map((m, i) => `<div class="dvnote" style="border:0;padding:6px 0;margin:0"><span style="color:var(--ink)">• ${esc(m)}</span><a data-rm="${i}" style="color:var(--tangerine)">Remove</a></div>`).join("")}
+      <label class="field"><span>e.g. large oat latte; two slices of toast</span><input type="text" id="missingInput" placeholder="Describe an item" /></label>
+      <button class="btn-ghost" data-act="addMissing" style="width:100%;margin-top:10px">Add item</button>
+    </div>
+    <div class="note">This summary is optional and runs only when you ask for it.</div>
+    <button class="btn btn-primary" data-act="buildSummary" ${ready ? "" : "disabled"}>Summarize my day</button>
+  </div>`;
+}
+
+function daySummaryView() {
+  const s = state.dailySummary; if (!s) return homeView();
+  const t = s.totals || {};
+  const target = Number(state.profile.dailyCalorieTarget) || 2000;
+  const daily = dailyTargets(target);
+  const tl = target.toLocaleString();
+  const macro = (v, label, dv) => `<div class="m"><b>${esc(rangeText(v))}</b><span>${label}</span><span class="pct">≈${pctDaily(v, dv)}%</span></div>`;
+  return `
+  <div class="screen stack">
+    <div class="backhead"><button class="backbtn" data-act="daySetup">‹</button><div><h2>${state.summaryDay === "today" ? "Today's summary" : "Yesterday's summary"}</h2><p>${esc(s.headline || "")}</p></div></div>
+    <div class="card" style="background:linear-gradient(135deg,#0E5C3B,#1E9E5E);color:#fff">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1.1px;opacity:.85">DAY TOTAL</div>
+      <div style="font-size:38px;font-weight:900">${esc(rangeText(t.calories))}</div>
+      <div style="font-size:13px;opacity:.85">≈${pctDaily(t.calories, daily.calories)}% of a ${tl} kcal target · ${s.mealCount || 0} meal${(s.mealCount || 0) === 1 ? "" : "s"} scanned</div>
+    </div>
+    <div class="card">
+      <p style="margin:0 0 16px;line-height:1.4;font-size:14px">${esc(s.narrative || "")}</p>
+      <div class="macros">
+        ${macro(t.protein, "Protein", daily.protein)}${macro(t.carbs, "Carbs", daily.carbs)}${macro(t.fat, "Fat", daily.fat)}${macro(t.fiber, "Fiber", daily.fiber)}
+      </div>
+      <div class="macros" style="margin-top:14px">
+        ${macro(t.calcium, "Calcium", MICRO_DV.calcium)}${macro(t.vitaminA, "Vit A", MICRO_DV.vitaminA)}${macro(t.vitaminC, "Vit C", MICRO_DV.vitaminC)}${macro(t.vitaminD, "Vit D", MICRO_DV.vitaminD)}
+      </div>
+      <div class="dvnote"><span>≈ % of daily values for a ${tl} kcal target.</span></div>
+    </div>
+    ${(s.estimatedItems || []).length ? `<div class="card"><h3>Estimated from your description</h3>${s.estimatedItems.map((i) => `<div class="ing"><div class="top"><div class="name">${esc(i.description)}</div><div class="amt">${esc(rangeText(i.calories))}</div></div><div class="ev">${esc(i.confidence)} confidence · ${esc(i.basis)}</div></div>`).join("")}</div>` : ""}
+    ${bullets("What went well", s.wentWell, "good")}
+    ${bullets("Worth watching", s.worthWatching, "watch")}
+    ${bullets("How certain is this?", [s.uncertainty], "neutral")}
+    <div class="note">Daily totals are educational estimates, not medical advice. Un-photographed items and hidden oils, sauces, and portions are the biggest sources of error.</div>
+    <button class="btn btn-kale" data-act="home">Done</button>
+  </div>`;
+}
+
 function historyView() {
   return `
   <div class="screen stack">
@@ -433,6 +593,8 @@ function wire() {
   document.querySelectorAll("[data-alt]").forEach((el) => { el.onclick = () => { state.confirmedDish = el.getAttribute("data-alt"); render(); }; });
   document.querySelectorAll("[data-q]").forEach((el) => { el.onclick = () => { state.answers[el.getAttribute("data-q")] = el.getAttribute("data-opt"); render(); }; });
   document.querySelectorAll("[data-hist]").forEach((el) => { el.onclick = () => openHistory(parseInt(el.getAttribute("data-hist"), 10)); });
+  document.querySelectorAll("[data-day]").forEach((el) => { el.onclick = () => { state.summaryDay = el.getAttribute("data-day"); state.dailySummary = null; render(); }; });
+  document.querySelectorAll("[data-rm]").forEach((el) => { el.onclick = () => { state.missingMeals.splice(parseInt(el.getAttribute("data-rm"), 10), 1); render(); }; });
 
   const dish = $("#dishInput"); if (dish) dish.oninput = (e) => { state.confirmedDish = e.target.value; syncReveal(); };
   const note = $("#noteInput"); if (note) note.oninput = (e) => { state.mealNote = e.target.value; };
@@ -454,6 +616,14 @@ function act(a) {
     case "reveal": runAnalysis(); break;
     case "clear": state.history = []; state.learning = []; LS.del("ss_history"); LS.del("ss_learning"); render(); break;
     case "saveSettings": saveSettings(); break;
+    case "daySetup": state.screen = "daySetup"; state.dailySummary = null; render(); break;
+    case "addMissing": {
+      const input = $("#missingInput");
+      const v = (input && input.value || "").trim();
+      if (v) { state.missingMeals.push(v); render(); }
+      break;
+    }
+    case "buildSummary": buildDailySummary(); break;
   }
 }
 
@@ -492,6 +662,37 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = fal
 $("#cameraInput").addEventListener("change", (e) => onPhoto(e.target.files[0]));
 $("#galleryInput").addEventListener("change", (e) => onPhoto(e.target.files[0]));
 render();
+
+// Browsers cannot reliably fire a scheduled 9:30pm notification (especially on
+// iOS), so instead we offer the summary when the app is opened after 9:30pm.
+// Opt-in, and asked at most once per day.
+(function maybeOfferDailySummary() {
+  const now = new Date();
+  const after930 = now.getHours() > 21 || (now.getHours() === 21 && now.getMinutes() >= 30);
+  if (!after930) return;
+  const todayKey = now.toDateString();
+  if (LS.get("ss_lastPrompt", "") === todayKey) return;
+  if (!mealsForDay("today").length) return;
+  LS.set("ss_lastPrompt", todayKey);
+  setTimeout(() => {
+    const bar = document.createElement("div");
+    bar.className = "toast";
+    bar.style.display = "flex";
+    bar.style.gap = "12px";
+    bar.style.alignItems = "center";
+    bar.innerHTML = `<span>How did today go?</span>`;
+    const yes = document.createElement("a");
+    yes.textContent = "Summarize";
+    yes.style.cssText = "color:var(--citrus);font-weight:700;cursor:pointer";
+    yes.onclick = () => { bar.remove(); state.screen = "daySetup"; render(); };
+    const no = document.createElement("a");
+    no.textContent = "Not now";
+    no.style.cssText = "color:#fff;opacity:.7;cursor:pointer";
+    no.onclick = () => bar.remove();
+    bar.append(yes, no);
+    document.body.appendChild(bar);
+  }, 1200);
+})();
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));

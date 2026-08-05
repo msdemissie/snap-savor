@@ -1,9 +1,9 @@
-const CACHE = "snap-savor-v6";
+const CACHE = "snap-savor-v7";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=6",
-  "app.js?v=6",
+  "styles.css?v=7",
+  "app.js?v=7",
   "manifest.webmanifest",
   "img/hero_meal.jpg",
   "img/feature_bowl.jpg",
